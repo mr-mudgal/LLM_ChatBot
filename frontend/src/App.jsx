@@ -10,7 +10,7 @@ function App() {
   
   // Settings & Theme State
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [themeMode, setThemeMode] = useState('light'); // 'light', 'dark', 'system'
+  const [themeMode, setThemeMode] = useState(() => localStorage.getItem('themeMode') || 'light'); // 'light', 'dark', 'system'
   const [actualTheme, setActualTheme] = useState('light'); // resolved theme
   const [isThemeCollapseOpen, setIsThemeCollapseOpen] = useState(false);
 
@@ -51,6 +51,61 @@ function App() {
     return () => mediaQuery.removeEventListener('change', handleChange);
   }, [themeMode]);
 
+  // Auto-logout and activity tracking
+  useEffect(() => {
+    if (!isLoggedIn) return;
+
+    const updateActivity = () => {
+      localStorage.setItem('last_activity', Date.now().toString());
+    };
+
+    if (!localStorage.getItem('login_time')) {
+      localStorage.setItem('login_time', Date.now().toString());
+    }
+    if (!localStorage.getItem('last_activity')) {
+      localStorage.setItem('last_activity', Date.now().toString());
+    }
+
+    const activityEvents = ['mousedown', 'keydown', 'scroll', 'touchstart'];
+    let timeout;
+    
+    const handleActivity = () => {
+      if (!timeout) {
+        updateActivity();
+        timeout = setTimeout(() => {
+          timeout = null;
+        }, 1000);
+      }
+    };
+
+    activityEvents.forEach(event => document.addEventListener(event, handleActivity));
+
+    const checkAuth = setInterval(() => {
+      const loginTime = parseInt(localStorage.getItem('login_time') || '0', 10);
+      const lastActivity = parseInt(localStorage.getItem('last_activity') || '0', 10);
+      const now = Date.now();
+
+      const twelveHours = 12 * 60 * 60 * 1000;
+      const sixHours = 6 * 60 * 60 * 1000;
+
+      if (now - loginTime > twelveHours || now - lastActivity > sixHours) {
+        // Auto logout
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('refresh_token');
+        localStorage.removeItem('login_time');
+        localStorage.removeItem('last_activity');
+        setIsLoggedIn(false);
+        setIsSettingsOpen(false);
+      }
+    }, 60000); // Check every minute
+
+    return () => {
+      activityEvents.forEach(event => document.removeEventListener(event, handleActivity));
+      clearInterval(checkAuth);
+      if (timeout) clearTimeout(timeout);
+    };
+  }, [isLoggedIn]);
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoginError('');
@@ -69,8 +124,11 @@ function App() {
         if (response.ok) {
           localStorage.setItem('access_token', data.access);
           localStorage.setItem('refresh_token', data.refresh);
+          localStorage.setItem('login_time', Date.now().toString());
+          localStorage.setItem('last_activity', Date.now().toString());
           if (data.theme) {
             setThemeMode(data.theme);
+            localStorage.setItem('themeMode', data.theme);
           }
           setIsLoggedIn(true);
         } else {
@@ -82,27 +140,52 @@ function App() {
     }
   };
 
-  const handleSendMessage = (e) => {
+  const handleSendMessage = async (e) => {
     e.preventDefault();
     if (!inputMessage.trim()) return;
-    
-    const newMsg = { id: Date.now(), text: inputMessage, sender: 'user' };
+
+    const userMessage = inputMessage;
+    const newMsg = { id: Date.now(), text: userMessage, sender: 'user' };
     setMessages([...messages, newMsg]);
     setInputMessage('');
-    
-    setTimeout(() => {
-      setMessages(prev => [...prev, { 
-        id: Date.now(), 
-        text: isIncognito 
-          ? "Incognito response: [REDACTED]" 
-          : "Command received. Processing request...", 
-        sender: 'bot' 
-      }]);
-    }, 1000);
-  };
 
+    try {
+      const endpoint = isIncognito ? '/ask_chatbot_incognito' : '/ask_chatbot';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({ user_prompt: userMessage })
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        setMessages(prev => [...prev, {
+          id: Date.now(),
+          text: data.answer || "No response received.",
+          sender: 'bot'
+        }]);
+      } else {
+        setMessages(prev => [...prev, {
+          id: Date.now(),
+          text: `Error: ${data.error || 'Failed to get response'}`,
+          sender: 'bot'
+        }]);
+      }
+    } catch (err) {
+      setMessages(prev => [...prev, {
+        id: Date.now(),
+        text: "Error: Could not connect to server.",
+        sender: 'bot'
+      }]);
+    }
+  };
   const handleThemeChange = async (newTheme) => {
     setThemeMode(newTheme);
+    localStorage.setItem('themeMode', newTheme);
     if (isLoggedIn) {
       try {
         await fetch('/login/user-profile', {
@@ -386,6 +469,8 @@ function App() {
                   onClick={() => {
                     localStorage.removeItem('access_token');
                     localStorage.removeItem('refresh_token');
+                    localStorage.removeItem('login_time');
+                    localStorage.removeItem('last_activity');
                     setIsLoggedIn(false);
                     setIsSettingsOpen(false);
                   }}
