@@ -1,3 +1,6 @@
 .venv/
 .idea/
 ChatBot/.env
+frontend/node_modules/
+ChatBot/ChatBot/__pycache__/
+ChatBot/Login/__pycache__/

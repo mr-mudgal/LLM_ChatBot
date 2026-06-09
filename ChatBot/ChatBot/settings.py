@@ -27,7 +27,7 @@ SECRET_KEY = 'django-insecure-ge-&)it(!2v+8$=j=3v5iosa=iq@(0tv$d$fd*&2_0b_i(m@)$
 # SECURITY WARNING: don't run with debug turned on in production!
 load_dotenv()
 DEBUG = True
-ALLOWED_HOSTS = ["192.168.1.2"]
+ALLOWED_HOSTS = ["*"]
 
 # Application definition
 
@@ -41,6 +41,7 @@ INSTALLED_APPS = [
 	'ChatBot',
 	'Login',
 	'rest_framework',
+	'rest_framework_simplejwt',
 	'rest_framework.authtoken',
 ]
 
@@ -56,11 +57,19 @@ MIDDLEWARE = [
 
 REST_FRAMEWORK = {
 	'DEFAULT_AUTHENTICATION_CLASSES': [
+		'rest_framework_simplejwt.authentication.JWTAuthentication',
 		'rest_framework.authentication.TokenAuthentication',
 	],
 	'DEFAULT_PERMISSION_CLASSES': [
 		'rest_framework.permissions.IsAuthenticated',
 	],
+}
+
+from datetime import timedelta
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=60),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
 }
 
 ROOT_URLCONF = 'ChatBot.urls'
