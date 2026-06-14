@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon } from 'lucide-react';
+import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon, Activity } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
 
 function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(() => !!localStorage.getItem('access_token'));
   const [isIncognito, setIsIncognito] = useState(false);
+  const [isStream, setIsStream] = useState(() => localStorage.getItem('stream_preference') === 'true');
+  const [availableModels, setAvailableModels] = useState([]);
+  const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('selected_model') || 'llama3.2');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -51,6 +55,15 @@ function App() {
     return () => mediaQuery.removeEventListener('change', handleChange);
   }, [themeMode]);
 
+  const performLogout = () => {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('login_time');
+    localStorage.removeItem('last_activity');
+    setIsLoggedIn(false);
+    setIsSettingsOpen(false);
+  };
+
   // Auto-logout and activity tracking
   useEffect(() => {
     if (!isLoggedIn) return;
@@ -89,13 +102,7 @@ function App() {
       const sixHours = 6 * 60 * 60 * 1000;
 
       if (now - loginTime > twelveHours || now - lastActivity > sixHours) {
-        // Auto logout
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('login_time');
-        localStorage.removeItem('last_activity');
-        setIsLoggedIn(false);
-        setIsSettingsOpen(false);
+        performLogout();
       }
     }, 60000); // Check every minute
 
@@ -105,6 +112,36 @@ function App() {
       if (timeout) clearTimeout(timeout);
     };
   }, [isLoggedIn]);
+
+  // Fetch available models
+  useEffect(() => {
+    if (isLoggedIn) {
+      fetch('/models', {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        }
+      })
+      .then(res => {
+        if (res.status === 401) {
+          performLogout();
+          throw new Error('Unauthorized');
+        }
+        return res.json();
+      })
+      .then(data => {
+        if (data.models && Array.isArray(data.models)) {
+          setAvailableModels(data.models);
+        }
+      })
+      .catch(err => console.error("Failed to fetch models:", err));
+    }
+  }, [isLoggedIn]);
+
+  const handleModelChange = (e) => {
+    const newModel = e.target.value;
+    setSelectedModel(newModel);
+    localStorage.setItem('selected_model', newModel);
+  };
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -129,6 +166,10 @@ function App() {
           if (data.theme) {
             setThemeMode(data.theme);
             localStorage.setItem('themeMode', data.theme);
+          }
+          if (data.stream_preference !== undefined) {
+            setIsStream(data.stream_preference);
+            localStorage.setItem('stream_preference', data.stream_preference);
           }
           setIsLoggedIn(true);
         } else {
@@ -157,24 +198,95 @@ function App() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`
         },
-        body: JSON.stringify({ user_prompt: userMessage })
+        body: JSON.stringify({ user_prompt: userMessage, stream: isStream, model: selectedModel })
       });
 
-      const data = await response.json();
+      if (response.status === 401) {
+        performLogout();
+        return;
+      }
 
-      if (response.ok) {
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        setMessages(prev => [...prev, {
+          id: Date.now(),
+          text: `Error: ${errData.error || 'Failed to get response'}`,
+          sender: 'bot'
+        }]);
+        return;
+      }
+
+      if (isStream) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        const botMessageId = Date.now();
+
+        // Create empty placeholder message for the bot
+        setMessages(prev => [...prev, {
+          id: botMessageId,
+          text: '',
+          sender: 'bot'
+        }]);
+
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          
+          // Keep the last partial line in the buffer
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmedLine = line.trim();
+            // Server-Sent Events start with "data: "
+            if (trimmedLine.startsWith('data: ')) {
+              try {
+                // Extract the JSON payload after "data: "
+                const jsonPayload = trimmedLine.substring(6);
+                const parsed = JSON.parse(jsonPayload);
+                if (parsed.answer) {
+                  setMessages(prev => prev.map(msg => 
+                    msg.id === botMessageId 
+                      ? { ...msg, text: msg.text + parsed.answer }
+                      : msg
+                  ));
+                }
+              } catch (parseError) {
+                console.error("Error parsing stream chunk:", parseError, line);
+              }
+            }
+          }
+        }
+
+        // Process any remaining buffer content
+        if (buffer.trim() && buffer.trim().startsWith('data: ')) {
+          try {
+            const jsonPayload = buffer.trim().substring(6);
+            const parsed = JSON.parse(jsonPayload);
+            if (parsed.answer) {
+              setMessages(prev => prev.map(msg => 
+                msg.id === botMessageId 
+                  ? { ...msg, text: msg.text + parsed.answer }
+                  : msg
+              ));
+            }
+          } catch (parseError) {
+            // Ignore incomplete chunks at the very end
+          }
+        }
+      } else {
+        const data = await response.json();
         setMessages(prev => [...prev, {
           id: Date.now(),
           text: data.answer || "No response received.",
           sender: 'bot'
         }]);
-      } else {
-        setMessages(prev => [...prev, {
-          id: Date.now(),
-          text: `Error: ${data.error || 'Failed to get response'}`,
-          sender: 'bot'
-        }]);
       }
+
     } catch (err) {
       setMessages(prev => [...prev, {
         id: Date.now(),
@@ -188,7 +300,7 @@ function App() {
     localStorage.setItem('themeMode', newTheme);
     if (isLoggedIn) {
       try {
-        await fetch('/login/user-profile', {
+        const response = await fetch('/login/user-profile', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -196,8 +308,33 @@ function App() {
           },
           body: JSON.stringify({ theme: newTheme })
         });
+        if (response.status === 401) {
+          performLogout();
+        }
       } catch (error) {
         console.error("Failed to save theme preference:", error);
+      }
+    }
+  };
+
+  const handleStreamChange = async (newStreamPref) => {
+    setIsStream(newStreamPref);
+    localStorage.setItem('stream_preference', newStreamPref);
+    if (isLoggedIn) {
+      try {
+        const response = await fetch('/login/user-profile', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+          },
+          body: JSON.stringify({ stream_preference: newStreamPref })
+        });
+        if (response.status === 401) {
+          performLogout();
+        }
+      } catch (error) {
+        console.error("Failed to save stream preference:", error);
       }
     }
   };
@@ -462,18 +599,26 @@ function App() {
                   </div>
                 </button>
 
+                {/* 3. Stream Toggle */}
+                <button 
+                  onClick={() => handleStreamChange(!isStream)}
+                  className={`w-full flex items-center justify-between px-3 py-3 rounded-xl hover:${theme.accentBg} ${theme.textPrimary} transition-colors mb-1.5 group`}
+                >
+                  <div className="flex items-center space-x-3">
+                    <Activity size={18}/>
+                    <span className="text-sm font-semibold tracking-wide">Stream</span>
+                  </div>
+                  {/* Toggle Switch UI with smooth animation */}
+                  <div className={`w-10 h-5 rounded-full relative transition-colors duration-300 ${isStream ? (isDark ? 'bg-zinc-500' : 'bg-gray-800') : 'bg-gray-300 dark:bg-gray-700'}`}>
+                    <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-300 ease-spring ${isStream ? 'translate-x-5' : 'translate-x-0'}`}></div>
+                  </div>
+                </button>
+
                 <div className={`h-px w-full ${theme.border} my-2`}></div>
 
-                {/* 3. Logout */}
+                {/* 4. Logout */}
                 <button 
-                  onClick={() => {
-                    localStorage.removeItem('access_token');
-                    localStorage.removeItem('refresh_token');
-                    localStorage.removeItem('login_time');
-                    localStorage.removeItem('last_activity');
-                    setIsLoggedIn(false);
-                    setIsSettingsOpen(false);
-                  }}
+                  onClick={performLogout}
                   className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl hover:bg-red-500/15 text-red-500 transition-colors group`}
                 >
                   <LogOut size={18} className="group-hover:-translate-x-0.5 transition-transform" />
@@ -499,7 +644,29 @@ function App() {
                     : `${theme.botBubble} rounded-tl-sm`
                 }`}
               >
-                <p className="leading-relaxed whitespace-pre-wrap text-sm sm:text-base drop-shadow-sm">{msg.text}</p>
+                <div className="text-sm sm:text-base drop-shadow-sm leading-relaxed">
+                  <ReactMarkdown
+                    components={{
+                    p: ({node, ...props}) => <p className="mb-2 last:mb-0 whitespace-pre-wrap" {...props} />,
+                    ul: ({node, ...props}) => <ul className="list-disc ml-6 mb-2" {...props} />,
+                    ol: ({node, ...props}) => <ol className="list-decimal ml-6 mb-2" {...props} />,
+                    li: ({node, ...props}) => <li className="mb-1" {...props} />,
+                    strong: ({node, ...props}) => <strong className="font-bold" {...props} />,
+                    em: ({node, ...props}) => <em className="italic" {...props} />,
+                    h1: ({node, ...props}) => <h1 className="text-xl font-bold mb-2 mt-4" {...props} />,
+                    h2: ({node, ...props}) => <h2 className="text-lg font-bold mb-2 mt-3" {...props} />,
+                    h3: ({node, ...props}) => <h3 className="text-md font-bold mb-2 mt-2" {...props} />,
+                    code: ({node, inline, className, children, ...props}) => {
+                      const match = /language-(\w+)/.exec(className || '')
+                      return inline 
+                        ? <code className="bg-black/20 rounded px-1.5 py-0.5 font-mono text-sm" {...props}>{children}</code>
+                        : <pre className="bg-black/20 rounded p-3 mb-2 overflow-x-auto"><code className={`font-mono text-sm ${className || ''}`} {...props}>{children}</code></pre>
+                    }
+                  }}
+                >
+                  {msg.text}
+                </ReactMarkdown>
+                </div>
               </div>
             </div>
           ))}
@@ -515,15 +682,30 @@ function App() {
               value={inputMessage}
               onChange={(e) => setInputMessage(e.target.value)}
               placeholder="Enter command..." 
-              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-12 focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base`}
+              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-[8.5rem] focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base`}
             />
-            <button 
-              type="submit" 
-              className={`absolute right-1.5 p-1.5 sm:p-2 rounded-lg ${theme.buttonBg} transition-all duration-300 border border-white/10`}
-              disabled={!inputMessage.trim()}
-            >
-              <Send size={18} />
-            </button>
+            
+            <div className="absolute right-1.5 flex items-center space-x-1 sm:space-x-2">
+              <select
+                value={selectedModel}
+                onChange={handleModelChange}
+                className={`${theme.buttonBg} text-[10px] sm:text-xs py-1.5 px-2 sm:px-3 rounded-lg border border-white/10 outline-none appearance-none focus:ring-1 focus:ring-white/30 truncate max-w-[80px] sm:max-w-[120px] cursor-pointer shadow-sm font-semibold tracking-wide`}
+                title="Select Model"
+              >
+                {availableModels.length === 0 && <option value={selectedModel}>{selectedModel.split(':')[0].charAt(0).toUpperCase() + selectedModel.split(':')[0].slice(1).toLowerCase()}</option>}
+                {availableModels.map(m => (
+                  <option key={m.raw_name} value={m.raw_name}>{m.display_name}</option>
+                ))}
+              </select>
+              
+              <button 
+                type="submit" 
+                className={`p-1.5 sm:p-2 rounded-lg ${theme.buttonBg} transition-all duration-300 border border-white/10 shadow-sm`}
+                disabled={!inputMessage.trim()}
+              >
+                <Send size={18} />
+              </button>
+            </div>
           </form>
         </div>
         

@@ -23,5 +23,6 @@ urlpatterns = [
 	path("admin/", admin.site.urls),
 	path("ask_chatbot", ConversationView.as_view()),
 	path("ask_chatbot_incognito", ConversationViewIncognito.as_view()),
+	path("models", OllamaModelsView.as_view()),
 	path("login/", include("Login.urls"))
 ]

@@ -16,16 +16,35 @@ class UserProfileView(APIView):
 
 	def get(self, request):
 		profile, created = Profile.objects.get_or_create(user=request.user)
-		return Response({'theme': profile.theme}, status=status.HTTP_200_OK)
+		return Response({
+			'theme': profile.theme,
+			'stream_preference': profile.stream_preference
+		}, status=status.HTTP_200_OK)
 
 	def post(self, request):
 		profile, created = Profile.objects.get_or_create(user=request.user)
+		
+		# Update theme if provided
 		theme = request.data.get('theme')
-		if theme in ['light', 'dark', 'system']:
-			profile.theme = theme
-			profile.save()
-			return Response({'theme': profile.theme}, status=status.HTTP_200_OK)
-		return Response({'error': 'Invalid theme'}, status=status.HTTP_400_BAD_REQUEST)
+		if theme is not None:
+			if theme in ['light', 'dark', 'system']:
+				profile.theme = theme
+			else:
+				return Response({'error': 'Invalid theme'}, status=status.HTTP_400_BAD_REQUEST)
+
+		# Update stream_preference if provided
+		stream_preference = request.data.get('stream_preference')
+		if stream_preference is not None:
+			# Convert to boolean just in case
+			if isinstance(stream_preference, str):
+				stream_preference = stream_preference.lower() == 'true'
+			profile.stream_preference = bool(stream_preference)
+			
+		profile.save()
+		return Response({
+			'theme': profile.theme,
+			'stream_preference': profile.stream_preference
+		}, status=status.HTTP_200_OK)
 
 class HardcodedLoginView(APIView):
 	permission_classes = []
@@ -52,7 +71,8 @@ class HardcodedLoginView(APIView):
 				'refresh': str(refresh),
 				'access': str(refresh.access_token),
 				'message': 'Login successful',
-				'theme': profile.theme
+				'theme': profile.theme,
+				'stream_preference': profile.stream_preference
 			}, status=status.HTTP_200_OK)
 		else:
 			return Response({"error": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED)
