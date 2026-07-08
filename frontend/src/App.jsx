@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon, Activity } from 'lucide-react';
+import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon, Activity, PanelLeft, Plus, MessageSquare, Trash2, Edit2, Check, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 function App() {
@@ -17,13 +17,212 @@ function App() {
   const [themeMode, setThemeMode] = useState(() => localStorage.getItem('themeMode') || 'light'); // 'light', 'dark', 'system'
   const [actualTheme, setActualTheme] = useState('light'); // resolved theme
   const [isThemeCollapseOpen, setIsThemeCollapseOpen] = useState(false);
+  
+  // Sidebar & Windows State
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [chatWindows, setChatWindows] = useState([]);
+  const [chatWindowId, setChatWindowId] = useState(() => {
+    let id = sessionStorage.getItem('chatWindowId');
+    if (!id) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem('chatWindowId', id);
+    }
+    return id;
+  });
 
-  const [messages, setMessages] = useState([
-    { id: 1, text: "System initialized. Secure connection established.", sender: 'bot' },
-    { id: 2, text: "Welcome to the terminal. How can I assist you today?", sender: 'bot' }
-  ]);
+  const fetchChatWindows = () => {
+    if (isLoggedIn && !isIncognito) {
+      fetch('/chat_windows', {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        }
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (data.windows) setChatWindows(data.windows);
+      })
+      .catch(err => console.error("Failed to fetch windows:", err));
+    }
+  };
+
+  useEffect(() => {
+    fetchChatWindows();
+  }, [isLoggedIn, isIncognito]);
+
+  const handleNewChat = () => {
+    const newId = crypto.randomUUID();
+    setChatWindowId(newId);
+    sessionStorage.setItem('chatWindowId', newId);
+    setMessages([
+      { id: 1, text: `System initialized! Ready for a new session.`, sender: 'bot' }
+    ]);
+  };
+
+  const switchChatWindow = (id) => {
+    setChatWindowId(id);
+    sessionStorage.setItem('chatWindowId', id);
+    // Messages will be fetched by the existing useEffect hook
+  };
+
+  // Context Menu & Rename State
+  const [contextMenu, setContextMenu] = useState({ visible: false, x: 0, y: 0, windowId: null });
+  const [editingWindowId, setEditingWindowId] = useState(null);
+  const [tempTitle, setTempTitle] = useState('');
+
+  const handleContextMenu = (e, windowId) => {
+    e.preventDefault();
+    setContextMenu({
+      visible: true,
+      x: e.clientX,
+      y: e.clientY,
+      windowId
+    });
+  };
+
+  const closeContextMenu = () => {
+    setContextMenu(prev => ({ ...prev, visible: false }));
+  };
+
+  useEffect(() => {
+    const handleGlobalClick = () => closeContextMenu();
+    window.addEventListener('click', handleGlobalClick);
+    return () => window.removeEventListener('click', handleGlobalClick);
+  }, []);
+
+  const startRename = (windowId, currentTitle) => {
+    setEditingWindowId(windowId);
+    setTempTitle(currentTitle);
+    closeContextMenu();
+  };
+
+  const submitRename = async (windowId) => {
+    if (!tempTitle.trim()) {
+      setEditingWindowId(null);
+      return;
+    }
+    try {
+      const response = await fetch(`/chat_window/${windowId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({ chat_window_title: tempTitle })
+      });
+      if (response.ok) {
+        setChatWindows(prev => prev.map(w => w.chat_window_id === windowId ? { ...w, chat_window_title: tempTitle } : w));
+      }
+    } catch (err) {
+      console.error("Failed to rename:", err);
+    }
+    setEditingWindowId(null);
+  };
+
+  const deleteWindow = async (windowId) => {
+    try {
+      const response = await fetch(`/chat_window/${windowId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        }
+      });
+      if (response.ok) {
+        setChatWindows(prev => prev.filter(w => w.chat_window_id !== windowId));
+        if (chatWindowId === windowId) {
+          handleNewChat();
+        }
+      }
+    } catch (err) {
+      console.error("Failed to delete window:", err);
+    }
+    closeContextMenu();
+  };
+
+  const deleteAllHistory = async () => {
+    if (window.confirm("Are you sure you want to delete ALL chat history? This cannot be undone.")) {
+      try {
+        const response = await fetch('/chat_windows', {
+          method: 'DELETE',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+          }
+        });
+        if (response.ok) {
+          setChatWindows([]);
+          handleNewChat();
+        }
+      } catch (err) {
+        console.error("Failed to delete all history:", err);
+      }
+    }
+  };
+
+  const [messages, setMessages] = useState(() => {
+    const storedUsername = localStorage.getItem('username') || 'User';
+    const hour = new Date().getHours();
+    let greeting = 'Good evening';
+    if (hour < 12) greeting = 'Good morning';
+    else if (hour < 18) greeting = 'Good afternoon';
+    else if (hour < 22) greeting = 'Good evening';
+    else greeting = 'Goodnight';
+
+    return [
+      { id: 1, text: `System initialized! ${greeting} ${storedUsername}. Let's do something amazing!`, sender: 'bot' }
+    ];
+  });
+
+  // Fetch chat history on load
+  useEffect(() => {
+    if (isLoggedIn && !isIncognito) {
+      fetch(`/chat_history/${chatWindowId}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        }
+      })
+      .then(res => {
+        if (res.status === 401) {
+          performLogout();
+          throw new Error('Unauthorized');
+        }
+        return res.json();
+      })
+      .then(data => {
+        const storedUsername = localStorage.getItem('username') || 'User';
+        const hour = new Date().getHours();
+        let greeting = 'Good evening';
+        if (hour < 12) greeting = 'Good morning';
+        else if (hour < 18) greeting = 'Good afternoon';
+        else if (hour < 22) greeting = 'Good evening';
+        else greeting = 'Goodnight';
+
+        const defaultMsg = [{ id: 1, text: `System initialized! ${greeting} ${storedUsername}. Let's do something amazing!`, sender: 'bot' }];
+
+        if (data.messages && data.messages.length > 0) {
+          const loadedMessages = [defaultMsg[0]];
+          
+          data.messages.forEach((msg, idx) => {
+            loadedMessages.push({ id: `user-${idx}`, text: msg.user_prompt, sender: 'user', isIncognito: false });
+            if (msg.llm_response) {
+              loadedMessages.push({ id: `bot-${idx}`, text: msg.llm_response, sender: 'bot', isIncognito: false });
+            }
+          });
+          setMessages(loadedMessages);
+        } else {
+          setMessages(defaultMsg);
+        }
+      })
+      .catch(err => console.error("Failed to fetch history:", err));
+    }
+  }, [isLoggedIn, chatWindowId, isIncognito]);
+
+  useEffect(() => {
+    if (!isIncognito) {
+      setMessages(prev => prev.filter(msg => !msg.isIncognito));
+    }
+  }, [isIncognito]);
   const [inputMessage, setInputMessage] = useState('');
   const messagesEndRef = useRef(null);
+  const textareaRef = useRef(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -163,6 +362,7 @@ function App() {
           localStorage.setItem('refresh_token', data.refresh);
           localStorage.setItem('login_time', Date.now().toString());
           localStorage.setItem('last_activity', Date.now().toString());
+          localStorage.setItem('username', username);
           if (data.theme) {
             setThemeMode(data.theme);
             localStorage.setItem('themeMode', data.theme);
@@ -171,6 +371,15 @@ function App() {
             setIsStream(data.stream_preference);
             localStorage.setItem('stream_preference', data.stream_preference);
           }
+          
+          const hour = new Date().getHours();
+          let greeting = 'Good evening';
+          if (hour < 12) greeting = 'Good morning';
+          else if (hour < 18) greeting = 'Good afternoon';
+          else if (hour < 22) greeting = 'Good evening';
+          else greeting = 'Goodnight';
+          
+          setMessages([{ id: 1, text: `System initialized! ${greeting} ${username}. Let's do something amazing!`, sender: 'bot' }]);
           setIsLoggedIn(true);
         } else {
           setLoginError(data.error || 'Login failed');
@@ -186,9 +395,12 @@ function App() {
     if (!inputMessage.trim()) return;
 
     const userMessage = inputMessage;
-    const newMsg = { id: Date.now(), text: userMessage, sender: 'user' };
+    const newMsg = { id: Date.now(), text: userMessage, sender: 'user', isIncognito };
     setMessages([...messages, newMsg]);
     setInputMessage('');
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
 
     try {
       const endpoint = isIncognito ? '/ask_chatbot_incognito' : '/ask_chatbot';
@@ -198,7 +410,12 @@ function App() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`
         },
-        body: JSON.stringify({ user_prompt: userMessage, stream: isStream, model: selectedModel })
+        body: JSON.stringify({ 
+          user_prompt: userMessage, 
+          stream: isStream, 
+          model: selectedModel,
+          chat_window_id: chatWindowId
+        })
       });
 
       if (response.status === 401) {
@@ -211,7 +428,8 @@ function App() {
         setMessages(prev => [...prev, {
           id: Date.now(),
           text: `Error: ${errData.error || 'Failed to get response'}`,
-          sender: 'bot'
+          sender: 'bot',
+          isIncognito
         }]);
         return;
       }
@@ -225,7 +443,8 @@ function App() {
         setMessages(prev => [...prev, {
           id: botMessageId,
           text: '',
-          sender: 'bot'
+          sender: 'bot',
+          isIncognito
         }]);
 
         let buffer = '';
@@ -278,20 +497,30 @@ function App() {
             // Ignore incomplete chunks at the very end
           }
         }
+        
+        // After stream is done, if it's a new window, refresh windows list
+        const isNewWindow = !chatWindows.some(w => w.chat_window_id === chatWindowId);
+        if (isNewWindow) fetchChatWindows();
       } else {
         const data = await response.json();
         setMessages(prev => [...prev, {
           id: Date.now(),
           text: data.answer || "No response received.",
-          sender: 'bot'
+          sender: 'bot',
+          isIncognito
         }]);
+        
+        // Refresh windows list if it's a new window
+        const isNewWindow = !chatWindows.some(w => w.chat_window_id === chatWindowId);
+        if (isNewWindow) fetchChatWindows();
       }
 
     } catch (err) {
       setMessages(prev => [...prev, {
         id: Date.now(),
         text: "Error: Could not connect to server.",
-        sender: 'bot'
+        sender: 'bot',
+        isIncognito
       }]);
     }
   };
@@ -361,6 +590,7 @@ function App() {
           buttonBg: "bg-zinc-200 text-zinc-900 hover:bg-white",
           userBubble: "bg-zinc-700/50 text-zinc-200 border-zinc-600/30",
           botBubble: "bg-zinc-800/40 text-zinc-300 border-zinc-700/30",
+          iconColor: "text-zinc-200",
         };
       } else {
         return {
@@ -378,6 +608,7 @@ function App() {
           buttonBg: "bg-gray-800 text-white hover:bg-gray-700",
           userBubble: "bg-gray-200 text-gray-800 border-gray-300/50",
           botBubble: "bg-white/80 text-gray-800 border-gray-200",
+          iconColor: "text-gray-800",
         };
       }
     } else {
@@ -398,6 +629,7 @@ function App() {
           buttonBg: "bg-green-500 text-black hover:bg-green-400",
           userBubble: "bg-green-900/30 text-green-300 border-green-500/30",
           botBubble: "bg-green-950/40 text-green-400 border-green-800/30",
+          iconColor: "text-white",
         };
       } else {
         return {
@@ -415,6 +647,7 @@ function App() {
           buttonBg: "bg-green-600 text-white hover:bg-green-500",
           userBubble: "bg-green-200/50 text-green-900 border-green-400/30",
           botBubble: "bg-white/80 text-green-900 border-green-300/30",
+          iconColor: "text-green-600",
         };
       }
     }
@@ -505,15 +738,100 @@ function App() {
 
   // CHAT SCREEN
   return (
-    <div className={`min-h-screen ${theme.bg} bg-gradient-to-br ${theme.gradient} flex items-center justify-center transition-colors duration-500`}>
-      {/* Full screen wrapper */}
-      <div className={`w-full h-screen flex flex-col ${theme.glass} backdrop-blur-3xl overflow-hidden relative shadow-2xl transition-all duration-500`}>
-        {/* Liquid Glass top reflection */}
-        <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-b from-white/10 to-transparent pointer-events-none"></div>
+    <div className={`min-h-screen ${theme.bg} bg-gradient-to-br ${theme.gradient} flex transition-colors duration-500`}>
+      {/* Sidebar - Collapsible */}
+      <div className={`h-screen transition-all duration-300 border-r ${theme.border} ${theme.glassOpaque} backdrop-blur-3xl flex flex-col z-30 overflow-hidden ${isSidebarOpen ? 'w-64 sm:w-72' : 'w-0'}`}>
+        <div className="p-4 border-b border-white/10 flex items-center justify-between">
+          <h2 className={`text-sm font-bold tracking-widest ${theme.textPrimary}`}>HISTORY</h2>
+          <div className="flex items-center space-x-2">
+            <button 
+              onClick={deleteAllHistory}
+              className={`p-1.5 rounded-lg bg-red-500/10 text-red-500 hover:bg-red-500/20 transition-colors`}
+              title="Delete All History"
+            >
+              <Trash2 size={18} />
+            </button>
+            <button 
+              onClick={handleNewChat}
+              className={`p-1.5 rounded-lg ${theme.accentBg} ${theme.textPrimary} hover:scale-105 transition-transform`}
+              title="New Chat"
+            >
+              <Plus size={18} />
+            </button>
+          </div>
+        </div>
+        
+        <div className="flex-1 overflow-y-auto p-2 space-y-1 custom-scrollbar">
+          {chatWindows.length === 0 && (
+            <div className={`p-4 text-center ${theme.textSecondary} text-xs italic`}>
+              No history yet. Start chatting!
+            </div>
+          )}
+          {chatWindows.map((win) => (
+            <div key={win.chat_window_id} className="relative group">
+              {editingWindowId === win.chat_window_id ? (
+                <div className={`flex items-center space-x-2 px-3 py-2 rounded-xl ${theme.accentBg}`}>
+                  <input
+                    autoFocus
+                    value={tempTitle}
+                    onChange={(e) => setTempTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submitRename(win.chat_window_id);
+                      if (e.key === 'Escape') setEditingWindowId(null);
+                    }}
+                    onBlur={() => submitRename(win.chat_window_id)}
+                    className={`bg-transparent border-none outline-none text-xs font-semibold ${theme.textPrimary} w-full`}
+                  />
+                  <button onClick={() => submitRename(win.chat_window_id)} className={theme.textPrimary}>
+                    <Check size={14} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onContextMenu={(e) => handleContextMenu(e, win.chat_window_id)}
+                  onClick={() => switchChatWindow(win.chat_window_id)}
+                  className={`w-full flex items-center space-x-3 px-3 py-3 rounded-xl transition-all duration-200 ${
+                    chatWindowId === win.chat_window_id 
+                      ? `${theme.accentBg} ${theme.textPrimary} shadow-sm` 
+                      : `hover:${theme.accentBg}/50 ${theme.textSecondary} hover:${theme.textPrimary}`
+                  }`}
+                >
+                  <MessageSquare size={16} className="shrink-0 opacity-70" />
+                  <span className="text-xs font-semibold truncate text-left flex-1">
+                    {win.chat_window_title}
+                  </span>
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
 
+        {/* Sidebar Footer */}
+        <div className="p-4 border-t border-white/10">
+          <div className={`flex items-center space-x-3 p-2 rounded-xl ${theme.glass} border ${theme.border}`}>
+            <div className={`w-8 h-8 rounded-full ${theme.accentBg} flex items-center justify-center ${theme.textPrimary} font-bold text-xs shadow-inner`}>
+              {localStorage.getItem('username')?.charAt(0).toUpperCase() || 'U'}
+            </div>
+            <div className="overflow-hidden">
+              <p className={`text-xs font-bold ${theme.textPrimary} truncate`}>{localStorage.getItem('username') || 'User'}</p>
+              <p className={`text-[10px] ${theme.textSecondary} truncate uppercase tracking-tighter`}>Active Session</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Chat Area */}
+      <div className="flex-1 h-screen flex flex-col relative overflow-hidden">
         {/* Header - Slimmer */}
         <div className={`px-4 py-2 sm:px-6 sm:py-3 border-b ${theme.border} flex justify-between items-center ${theme.glassOpaque} backdrop-blur-xl relative z-20 transition-all`}>
           <div className="flex items-center space-x-3">
+            <button 
+              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+              className={`p-2 rounded-lg ${theme.glass} border ${theme.border} ${theme.textPrimary} hover:bg-black/5 transition-colors mr-1`}
+              title="Toggle Sidebar"
+            >
+              <PanelLeft size={18} />
+            </button>
             <div className={`p-1.5 sm:p-2 rounded-full ${theme.glass} border ${theme.border} shadow-inner transition-colors`}>
                {isIncognito ? <Ghost size={20} className={theme.textPrimary} /> : <TerminalSquare size={20} className={theme.textPrimary} />}
             </div>
@@ -675,17 +993,31 @@ function App() {
 
         {/* Input Area - Slimmer */}
         <div className={`p-2 sm:p-3 border-t ${theme.border} ${theme.glassOpaque} backdrop-blur-2xl relative z-10 transition-colors`}>
-          <form onSubmit={handleSendMessage} className="relative flex items-center max-w-6xl mx-auto shadow-inner rounded-xl">
-            <span className={`absolute left-3 font-bold ${theme.accent}`}>&gt;</span>
-            <input 
-              type="text" 
+          <form onSubmit={handleSendMessage} className="relative flex items-end w-full shadow-inner rounded-xl">
+            <span className={`absolute left-3 bottom-3 sm:bottom-3.5 font-bold ${theme.iconColor}`}>&gt;</span>
+            <textarea 
+              ref={textareaRef}
               value={inputMessage}
-              onChange={(e) => setInputMessage(e.target.value)}
+              onChange={(e) => {
+                setInputMessage(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = e.target.value ? `${Math.min(e.target.scrollHeight, 150)}px` : 'auto';
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (inputMessage.trim()) {
+                    handleSendMessage(e);
+                  }
+                }
+              }}
               placeholder="Enter command..." 
-              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-[8.5rem] focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base`}
+              rows={1}
+              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-[8.5rem] focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base resize-none overflow-y-auto leading-normal`}
+              style={{ maxHeight: '150px' }}
             />
             
-            <div className="absolute right-1.5 flex items-center space-x-1 sm:space-x-2">
+            <div className="absolute right-1.5 bottom-1.5 sm:bottom-2 flex items-center space-x-1 sm:space-x-2">
               <select
                 value={selectedModel}
                 onChange={handleModelChange}
@@ -710,8 +1042,50 @@ function App() {
         </div>
         
       </div>
+
+      {/* Context Menu Portal */}
+      {contextMenu.visible && (
+        <ContextMenu 
+          x={contextMenu.x} 
+          y={contextMenu.y} 
+          onRename={() => {
+            const win = chatWindows.find(w => w.chat_window_id === contextMenu.windowId);
+            if (win) startRename(win.chat_window_id, win.chat_window_title);
+          }}
+          onDelete={() => {
+            if (window.confirm("Delete this chat window and all its messages?")) {
+              deleteWindow(contextMenu.windowId);
+            }
+          }}
+          theme={theme}
+        />
+      )}
     </div>
   );
 }
+
+// Helper Context Menu component
+const ContextMenu = ({ x, y, onRename, onDelete, theme }) => (
+  <div 
+    className={`fixed z-[100] w-32 rounded-xl ${theme.glassOpaque} backdrop-blur-2xl border ${theme.border} shadow-2xl p-1 animate-in fade-in zoom-in duration-150`}
+    style={{ left: x, top: y }}
+    onClick={(e) => e.stopPropagation()}
+  >
+    <button 
+      onClick={onRename}
+      className={`w-full flex items-center space-x-2 px-3 py-2 rounded-lg text-xs font-semibold ${theme.textSecondary} hover:${theme.accentBg} hover:${theme.textPrimary} transition-colors`}
+    >
+      <Edit2 size={14} />
+      <span>Rename</span>
+    </button>
+    <button 
+      onClick={onDelete}
+      className="w-full flex items-center space-x-2 px-3 py-2 rounded-lg text-xs font-semibold text-red-500 hover:bg-red-500/10 transition-colors"
+    >
+      <Trash2 size={14} />
+      <span>Delete</span>
+    </button>
+  </div>
+);
 
 export default App;
