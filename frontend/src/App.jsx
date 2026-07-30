@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon, Activity, PanelLeft, Plus, MessageSquare, Trash2, Edit2, Check, X } from 'lucide-react';
+import { Ghost, Shield, Send, User, Lock, TerminalSquare, EyeOff, Eye, Settings, LogOut, ChevronDown, ChevronUp, Monitor, Sun, Moon, Activity, PanelLeft, Plus, MessageSquare, Trash2, Edit2, Check, X, Paperclip } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 function App() {
@@ -223,6 +223,82 @@ function App() {
   const [inputMessage, setInputMessage] = useState('');
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const paperclipButtonRef = useRef(null);
+  const uploadPopupRef = useRef(null);
+  
+  const [isFileUploadPopupOpen, setIsFileUploadPopupOpen] = useState(false);
+
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (
+        uploadPopupRef.current &&
+        !uploadPopupRef.current.contains(event.target) &&
+        paperclipButtonRef.current &&
+        !paperclipButtonRef.current.contains(event.target)
+      ) {
+        setIsFileUploadPopupOpen(false);
+      }
+    };
+
+    if (isFileUploadPopupOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isFileUploadPopupOpen]);
+
+  const triggerFileInput = () => {
+      fileInputRef.current.click();
+      setIsFileUploadPopupOpen(false);
+  };
+
+  const handleFileUpload = async (event) => {
+    const file = event.target.files[0];
+    if (!file) {
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const response = await fetch('/upload', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: formData
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        console.log('File uploaded successfully:', data.file_path);
+        setMessages(prev => [...prev, {
+          id: Date.now(),
+          text: `File uploaded: ${file.name}`,
+          sender: 'bot'
+        }]);
+      } else {
+        const errData = await response.json();
+        setMessages(prev => [...prev, {
+          id: Date.now(),
+          text: `Error uploading file: ${errData.error || 'Upload failed'}`,
+          sender: 'bot'
+        }]);
+      }
+    } catch (error) {
+      setMessages(prev => [...prev, {
+        id: Date.now(),
+        text: 'Error: Could not connect to server for file upload.',
+        sender: 'bot'
+      }]);
+    }
+
+    event.target.value = null;
+  };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -390,6 +466,8 @@ function App() {
     }
   };
 
+  const [isBotTyping, setIsBotTyping] = useState(false);
+
   const handleSendMessage = async (e) => {
     e.preventDefault();
     if (!inputMessage.trim()) return;
@@ -401,6 +479,8 @@ function App() {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
+
+    setIsBotTyping(true);
 
     try {
       const endpoint = isIncognito ? '/ask_chatbot_incognito' : '/ask_chatbot';
@@ -420,11 +500,13 @@ function App() {
 
       if (response.status === 401) {
         performLogout();
+        setIsBotTyping(false);
         return;
       }
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
+        setIsBotTyping(false);
         setMessages(prev => [...prev, {
           id: Date.now(),
           text: `Error: ${errData.error || 'Failed to get response'}`,
@@ -438,6 +520,7 @@ function App() {
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
         const botMessageId = Date.now();
+        let isFirstChunk = true;
 
         // Create empty placeholder message for the bot
         setMessages(prev => [...prev, {
@@ -451,7 +534,10 @@ function App() {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            if(isFirstChunk) setIsBotTyping(false);
+            break;
+          };
 
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
@@ -468,6 +554,10 @@ function App() {
                 const jsonPayload = trimmedLine.substring(6);
                 const parsed = JSON.parse(jsonPayload);
                 if (parsed.answer) {
+                  if (isFirstChunk) {
+                    setIsBotTyping(false);
+                    isFirstChunk = false;
+                  }
                   setMessages(prev => prev.map(msg => 
                     msg.id === botMessageId 
                       ? { ...msg, text: msg.text + parsed.answer }
@@ -487,6 +577,10 @@ function App() {
             const jsonPayload = buffer.trim().substring(6);
             const parsed = JSON.parse(jsonPayload);
             if (parsed.answer) {
+              if (isFirstChunk) {
+                setIsBotTyping(false);
+                isFirstChunk = false;
+              }
               setMessages(prev => prev.map(msg => 
                 msg.id === botMessageId 
                   ? { ...msg, text: msg.text + parsed.answer }
@@ -502,6 +596,7 @@ function App() {
         const isNewWindow = !chatWindows.some(w => w.chat_window_id === chatWindowId);
         if (isNewWindow) fetchChatWindows();
       } else {
+        setIsBotTyping(false);
         const data = await response.json();
         setMessages(prev => [...prev, {
           id: Date.now(),
@@ -516,6 +611,7 @@ function App() {
       }
 
     } catch (err) {
+      setIsBotTyping(false);
       setMessages(prev => [...prev, {
         id: Date.now(),
         text: "Error: Could not connect to server.",
@@ -988,13 +1084,34 @@ function App() {
               </div>
             </div>
           ))}
+          {isBotTyping && (
+            <div className="flex justify-start">
+                <div 
+                    className={`max-w-[85%] sm:max-w-[75%] p-3 sm:p-4 rounded-2xl backdrop-blur-xl border shadow-lg transition-colors duration-300 ${theme.botBubble} rounded-tl-sm`}
+                >
+                    <div className="bouncing-loader">
+                        <div style={{ backgroundColor: isDark ? theme.textSecondary : theme.accent }}></div>
+                        <div style={{ backgroundColor: isDark ? theme.textSecondary : theme.accent }}></div>
+                        <div style={{ backgroundColor: isDark ? theme.textSecondary : theme.accent }}></div>
+                        <div style={{ backgroundColor: isDark ? theme.textSecondary : theme.accent }}></div>
+                    </div>
+                </div>
+            </div>
+          )}
           <div ref={messagesEndRef} />
         </div>
 
         {/* Input Area - Slimmer */}
         <div className={`p-2 sm:p-3 border-t ${theme.border} ${theme.glassOpaque} backdrop-blur-2xl relative z-10 transition-colors`}>
           <form onSubmit={handleSendMessage} className="relative flex items-end w-full shadow-inner rounded-xl">
-            <span className={`absolute left-3 bottom-3 sm:bottom-3.5 font-bold ${theme.iconColor}`}>&gt;</span>
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileUpload}
+              accept=".txt,.pdf"
+              className="hidden"
+            />
+            <span className={`absolute left-3 bottom-3 sm:bottom-3.5 font-bold ${theme.accent} opacity-100 z-10`}>&gt;</span>
             <textarea 
               ref={textareaRef}
               value={inputMessage}
@@ -1013,15 +1130,47 @@ function App() {
               }}
               placeholder="Enter command..." 
               rows={1}
-              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-[8.5rem] focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base resize-none overflow-y-auto leading-normal`}
+              className={`w-full ${theme.inputBg} ${theme.textPrimary} border ${theme.border} rounded-xl py-2.5 sm:py-3 pl-8 pr-[14rem] focus:outline-none focus:ring-1 focus:ring-${isIncognito ? 'zinc' : 'green'}-500/50 transition-all duration-300 backdrop-blur-md placeholder:opacity-40 shadow-sm text-sm sm:text-base resize-none overflow-y-auto leading-normal`}
               style={{ maxHeight: '150px' }}
             />
             
             <div className="absolute right-1.5 bottom-1.5 sm:bottom-2 flex items-center space-x-1 sm:space-x-2">
+               <div className="relative">
+                <button
+                    ref={paperclipButtonRef}
+                    type="button"
+                    onClick={() => setIsFileUploadPopupOpen(true)}
+                    className={`p-1.5 sm:p-2 rounded-lg ${theme.buttonBg} transition-all duration-300 border border-white/10 shadow-sm`}
+                    title="Upload File"
+                >
+                    <Paperclip size={18} />
+                </button>
+                {isFileUploadPopupOpen && (
+                    <div ref={uploadPopupRef} className={`absolute bottom-full right-0 mb-2 w-48 rounded-xl ${theme.glassOpaque} backdrop-blur-2xl border ${theme.border} shadow-2xl p-2 animate-in fade-in zoom-in-95 duration-150`}>
+                        <button
+                            onClick={triggerFileInput}
+                            className={`w-full flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-semibold ${theme.textSecondary} hover:${theme.accentBg} hover:${theme.textPrimary} transition-colors`}
+                        >
+                            <Monitor size={16} />
+                            <span>Upload from PC</span>
+                        </button>
+                        <button
+                            onClick={() => {
+                                alert('This feature is not yet implemented.');
+                                setIsFileUploadPopupOpen(false);
+                            }}
+                            className={`w-full flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-semibold ${theme.textSecondary} hover:${theme.accentBg} hover:${theme.textPrimary} transition-colors`}
+                        >
+                            <Paperclip size={16} />
+                            <span>Somewhere else</span>
+                        </button>
+                    </div>
+                )}
+            </div>
               <select
                 value={selectedModel}
                 onChange={handleModelChange}
-                className={`${theme.buttonBg} text-[10px] sm:text-xs py-1.5 px-2 sm:px-3 rounded-lg border border-white/10 outline-none appearance-none focus:ring-1 focus:ring-white/30 truncate max-w-[80px] sm:max-w-[120px] cursor-pointer shadow-sm font-semibold tracking-wide`}
+                className={`${theme.buttonBg} text-[10px] sm:text-xs py-1.5 px-2 sm:px-3 rounded-lg border border-white/10 outline-none appearance-none focus:ring-1 focus:ring-white/30 truncate cursor-pointer shadow-sm font-semibold tracking-wide w-[87px] h-8 sm:h-9`}
                 title="Select Model"
               >
                 {availableModels.length === 0 && <option value={selectedModel}>{selectedModel.split(':')[0].charAt(0).toUpperCase() + selectedModel.split(':')[0].slice(1).toLowerCase()}</option>}

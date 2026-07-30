@@ -95,14 +95,10 @@ WSGI_APPLICATION = 'ChatBot.wsgi.application'
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
 DATABASES = {
-	'default': {
-		'ENGINE': 'django.db.backends.postgresql',
-		'NAME': os.getenv('DATABASE_NAME', None),
-		'USER': os.getenv('DB_USER', None),
-		'PASSWORD': os.getenv('DATABASE_PASSWORD', None),
-		'HOST': os.getenv('DB_HOST', None),
-		'PORT': os.getenv('DB_PORT', None),
-	}
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
 }
 
 # Password validation
