@@ -44,9 +44,39 @@ class OllamaModelsView(APIView):
 			return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-def generate_answer_stream(model, prompt, user=None, original_prompt=None, chat_window_id=None):
+def _anonymize_text(text):
+	"""Anonymize PII in text using Presidio."""
+	results = analyzer.analyze(text=text, language='en')
+	return anonymizer.anonymize(text=text, analyzer_results=results).text
+
+
+def _iter_sse_tokens(response):
+	"""Yield decoded token strings from a Flask SSE response, preserving newlines."""
+	buffer = ""
+	for chunk in response.iter_content(chunk_size=None):
+		if not chunk:
+			continue
+		buffer += chunk.decode("utf-8", errors="replace")
+		while "\n\ndata: " in buffer:
+			event, rest = buffer.split("\n\ndata: ", 1)
+			buffer = "data: " + rest
+			if event.startswith("data: "):
+				event = event[6:]
+			yield event
+		if buffer.endswith("\n\n") and buffer.startswith("data: "):
+			yield buffer[6:-2]
+			buffer = ""
+	if buffer:
+		if buffer.startswith("data: "):
+			buffer = buffer[6:]
+		if buffer.endswith("\n\n"):
+			buffer = buffer[:-2]
+		if buffer:
+			yield buffer
+
+
+def generate_answer_stream(model, prompt):
 	flask_app_url = "http://127.0.0.1:6901/ask_model"
-	full_response_text = ""
 	try:
 		with requests.post(flask_app_url, json={"model": model, "prompt": prompt, "stream": True}, stream=True) as r:
 			if r.status_code != 200:
@@ -54,99 +84,39 @@ def generate_answer_stream(model, prompt, user=None, original_prompt=None, chat_
 				yield f"data: {error_payload}\n\n"
 				return
 
-			# We use iter_content instead of iter_lines because the Flask app streams
-			# raw text tokens that may contain literal \n characters.
-			# iter_lines would incorrectly split the string on those newlines.
-			for chunk in r.iter_content(chunk_size=None):
-				if chunk:
-					chunk_str = chunk.decode("utf-8")
-
-					# The flask app sends "data: <token>\n\n". We extract just the <token>.
-					if chunk_str.startswith("data: ") and chunk_str.endswith("\n\n"):
-						token = chunk_str[6:-2]
-					else:
-						# Fallback just in case
-						token = chunk_str.replace("data: ", "").replace("\n\n", "")
-
-					full_response_text += token
-					# Safely wrap it in JSON so literal \n and markdown characters don't break the frontend's SSE parser
-					if "context" in token:
-						continue
-
-					payload = json.dumps({"answer": token})
-
-					yield f"data: {payload}\n\n"
+			for token in _iter_sse_tokens(r):
+				payload = json.dumps({"answer": token})
+				yield f"data: {payload}\n\n"
 
 	except Exception as e:
 		error_payload = json.dumps({"error": str(e)})
 		yield f"data: {error_payload}\n\n"
 
 
-def generate_answer_talk_stream(model, prompt, user=None, original_prompt=None, chat_window_id=None):
+def generate_answer_talk_stream(model, messages, user=None, original_prompt=None, chat_window=None):
 	flask_app_url = "http://127.0.0.1:6901/talk_model"
 	full_response_text = ""
-	extracted_context = ""
 	try:
-		if user and chat_window_id:
-			chat_window, created = ChatWindow.objects.get_or_create(
-				user=user,
-				chat_window_id=chat_window_id
-			)
-			if created and original_prompt:
-				chat_window.chat_window_title = original_prompt[:30]
-				chat_window.save()
-
-		with requests.post(flask_app_url, json={"model": model, "prompt": prompt, "stream": True}, stream=True) as r:
+		with requests.post(flask_app_url, json={"model": model, "messages": messages, "stream": True}, stream=True) as r:
 			if r.status_code != 200:
 				error_payload = json.dumps({"error": f"Error from Flask: {r.status_code}"})
 				yield f"data: {error_payload}\n\n"
 				return
 
-			# We use iter_content instead of iter_lines because the Flask app streams
-			# raw text tokens that may contain literal \n characters.
-			# iter_lines would incorrectly split the string on those newlines.
-			for chunk in r.iter_content(chunk_size=None):
-				if chunk:
-					chunk_str = chunk.decode("utf-8")
+			for token in _iter_sse_tokens(r):
+				full_response_text += token
+				payload = json.dumps({"answer": token})
+				yield f"data: {payload}\n\n"
 
-					# The flask app sends "data: <token>\n\n". We extract just the <token>.
-					if chunk_str.startswith("data: ") and chunk_str.endswith("\n\n"):
-						token = chunk_str[6:-2]
-					else:
-						# Fallback just in case
-						token = chunk_str.replace("data: ", "").replace("\n\n", "")
-
-					full_response_text += token
-					# Safely wrap it in JSON so literal \n and markdown characters don't break the frontend's SSE parser
-					payload = json.dumps({"answer": token})
-
-					if 'context:' in payload:
-						payload, context = payload.split("context:")
-						extracted_context = context
-
-					yield f"data: {payload}\n\n"
-
-		# After stream completes, save history if user is provided
-		if user and original_prompt:
-			chat_window = ChatWindow.objects.filter(chat_window_id=chat_window_id).first()
-
+		# After stream completes, save history if user and response are present
+		if user and original_prompt and full_response_text:
 			ChatHistory.objects.create(
 				user=user,
 				chat_window=chat_window,
 				user_prompt=original_prompt,
-				llm_response=full_response_text.split("context")[0],
+				llm_response=full_response_text,
 				model_used=model
 			)
-
-			if chat_window:
-				if extracted_context:
-					# Clean up the trailing '"}' from json.dumps if present
-					cleaned_context = extracted_context.strip().rstrip('"}')
-					if chat_window.context:
-						chat_window.context = f"{chat_window.context};{cleaned_context}"
-					else:
-						chat_window.context = cleaned_context
-				chat_window.save()
 
 	except Exception as e:
 		error_payload = json.dumps({"error": str(e)})
@@ -162,60 +132,63 @@ class ConversationView(APIView):
 		try:
 			user_prompt = request.data.get('user_prompt', '')
 			stream_param = request.data.get('stream', True)
+			if isinstance(stream_param, str):
+				stream_param = stream_param.lower() == 'true'
 			model = request.data.get('model', 'llama3.2')
-
-			# If chat_window_id is not provided, we can either generate one on the frontend
-			# or generate it here. The frontend currently doesn't send it.
-			# Let's see if it was passed, otherwise the model will create a new UUID.
 			chat_window_id = request.data.get('chat_window_id')
 
 			if not user_prompt:
 				return Response({"error": "prompt is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-			# Anonymize the user prompt to prevent leaking PII
-			anon_user_prompt = analyzer.analyze(text=user_prompt, language='en')
-			user_prompt_anonymized = anonymizer.anonymize(text=user_prompt, analyzer_results=anon_user_prompt)
+			# Ensure ChatWindow exists
+			if chat_window_id:
+				chat_window, created = ChatWindow.objects.get_or_create(
+					user=request.user,
+					chat_window_id=chat_window_id
+				)
+				if created:
+					chat_window.chat_window_title = user_prompt[:30]
+					chat_window.save()
+			else:
+				chat_window = ChatWindow.objects.create(
+					user=request.user,
+					chat_window_title=user_prompt[:30]
+				)
+
+			# Build conversation history in Ollama /api/chat messages format
+			messages = []
+			previous_history = ChatHistory.objects.filter(
+				user=request.user,
+				chat_window=chat_window
+			).order_by('created_at')
+			for item in previous_history:
+				messages.append({"role": "user", "content": _anonymize_text(item.user_prompt)})
+				if item.llm_response:
+					messages.append({"role": "assistant", "content": item.llm_response})
+			messages.append({"role": "user", "content": _anonymize_text(user_prompt)})
 
 			if stream_param:
-				# Stream tokens directly from the Flask app
+				# Stream tokens from Flask /talk_model and save history when complete
 				return StreamingHttpResponse(
-					generate_answer_stream(model, user_prompt_anonymized.text, request.user, user_prompt, chat_window_id),
+					generate_answer_talk_stream(model, messages, request.user, user_prompt, chat_window),
 					content_type='text/event-stream'
 				)
 			else:
-				# Non-streaming: Call Flask with stream=False
+				# Non-streaming: Call Flask /talk_model with stream=False
 				flask_app_url = "http://127.0.0.1:6901/talk_model"
-				r = requests.post(flask_app_url, json={"model": model, "messages": user_prompt_anonymized.text, "stream": False})
+				r = requests.post(flask_app_url, json={"model": model, "messages": messages, "stream": False})
 
 				if r.status_code != 200:
 					return Response({"error": f"Error from Flask: {r.status_code}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 				try:
 					data = r.json()
+					if "error" in data:
+						return Response({"error": data["error"]}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 					full_response = data.get("answer", r.text)
-					new_context = data.get("context", "")
 				except json.JSONDecodeError:
+					data = {}
 					full_response = r.text
-					new_context = ""
-
-				# Ensure ChatWindow exists and update context
-				chat_window = None
-				if chat_window_id:
-					chat_window, created = ChatWindow.objects.get_or_create(
-						user=request.user,
-						chat_window_id=chat_window_id
-					)
-					if created:
-						chat_window.chat_window_title = user_prompt[:30]
-
-					if new_context:
-						if isinstance(new_context, list):
-							new_context = json.dumps(new_context)
-						if chat_window.context:
-							chat_window.context = f"{chat_window.context};{new_context}"
-						else:
-							chat_window.context = str(new_context)
-					chat_window.save()
 
 				# Save to ChatHistory
 				ChatHistory.objects.create(
@@ -226,7 +199,11 @@ class ConversationView(APIView):
 					model_used=model
 				)
 
-				return Response({"answer": full_response, "context": data.get("context", "")}, status=status.HTTP_200_OK)
+				return Response({
+					"answer": full_response,
+					"chat_window_id": str(chat_window.chat_window_id),
+					"context": data.get("context", "")
+				}, status=status.HTTP_200_OK)
 		except Exception as e:
 			return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
