@@ -11,7 +11,7 @@
 [![Ollama](https://img.shields.io/badge/Ollama-Local_LLMs-000000?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com/)
 [![Presidio](https://img.shields.io/badge/Presidio-PII_Anonymizer-0078D4?style=for-the-badge&logo=microsoft&logoColor=white)](https://microsoft.github.io/presidio/)
 
-[Features](#-key-facilities) • [Visual Tour](#-visual-tour) • [Architecture](#-architecture--tech-stack) • [API Reference](#-api-reference) • [Quick Start](#-quick-start)
+[Features](#-key-facilities) • [Visual Tour](#-visual-tour) • [Architecture](#-architecture--tech-stack) • [API Reference](#-api-reference) • [Quick Start](#-quick-start) • [Roadmap](#-work-in-progress--to-do)
 
 </div>
 
@@ -184,3 +184,25 @@ LLM_ChatBot/
 │   └── screenshots/          # UI screenshots embedded in this README
 └── README.md
 ```
+
+---
+
+## 🚧 Work in Progress & To-Do
+
+> **Status:** Active development — core chat, streaming, PII anonymization, and basic file uploads are live; RAG, OCR, and multimodal/audio features are on the roadmap.
+
+### Completed Foundations
+- [x] **Multi-turn Chat Context** — Sends prior conversation history per chat window to the LLM
+- [x] **Document Upload Endpoint** — Accepts `.txt` and `.pdf` uploads via `/upload`
+
+### Upcoming / To-Do
+- [ ] **OCR Integration** — Extract text from scanned PDFs and image attachments
+- [ ] **RAG for Uploaded Files** — Embed, index, and retrieve chunks from uploaded documents and OCR output
+- [ ] **RAG for Context Window** — Semantic retrieval over long conversation histories to stay within model token limits
+- [ ] **Audio Input (Speech-to-Text)** — Microphone recording and local transcription for voice prompts
+- [ ] **Audio Output (Text-to-Speech)** — Read-aloud playback for assistant responses
+- [ ] **Vision / Image Input** — Send images directly to multimodal Ollama models
+- [ ] **Chat Export & Config Polish** — Export conversations (Markdown / JSON) and externalize local paths to environment variables
+---
+<p align="center">Thank You</p>
+<pre align="center">⎬coded by⎨ ⌘‣ <a href="https://github.com/mr-mudgal" style="color: green; text-decoration: none">Mr. Mudgal</a> | <a href="https://linkedin.com/in/mr-mudgal" style="color: green; text-decoration: none">LinkedIn</a><br>Code with Intent;<br>Ship with Reliability.</pre>
